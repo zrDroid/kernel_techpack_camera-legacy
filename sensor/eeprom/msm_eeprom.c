@@ -1867,6 +1867,8 @@ static struct platform_driver msm_eeprom_platform_driver = {
 		.name = "qcom,eeprom",
 		.owner = THIS_MODULE,
 		.of_match_table = msm_eeprom_dt_match,
+		/* Fixed on-board EEPROM; open subdev fds do not support unbind. */
+		.suppress_bind_attrs = true,
 	},
 	.probe = msm_eeprom_platform_probe,
 	.remove = msm_eeprom_platform_remove,
