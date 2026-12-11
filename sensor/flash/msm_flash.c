@@ -1093,6 +1093,7 @@ static long msm_flash_subdev_fops_ioctl(struct file *file,
 static int32_t msm_flash_platform_probe(struct platform_device *pdev)
 {
 	int32_t rc = 0;
+	int i;
 	struct msm_flash_ctrl_t *flash_ctrl = NULL;
 	struct msm_camera_cci_client *cci_client = NULL;
 
@@ -1116,8 +1117,14 @@ static int32_t msm_flash_platform_probe(struct platform_device *pdev)
 	if (rc < 0) {
 		pr_err("%s:%d msm_flash_get_dt_data failed\n",
 			__func__, __LINE__);
+		/* DT parsing may have registered PMIC triggers before GPIO lookup. */
+		for (i = 0; i < MAX_LED_TRIGGERS; i++) {
+			led_trigger_unregister_simple(flash_ctrl->torch_trigger[i]);
+			led_trigger_unregister_simple(flash_ctrl->flash_trigger[i]);
+		}
+		led_trigger_unregister_simple(flash_ctrl->switch_trigger);
 		kfree(flash_ctrl);
-		return -EINVAL;
+		return rc;
 	}
 
 	flash_ctrl->flash_state = MSM_CAMERA_FLASH_RELEASE;
