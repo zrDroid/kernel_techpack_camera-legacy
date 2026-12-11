@@ -892,7 +892,9 @@ static int32_t msm_ois_platform_probe(struct platform_device *pdev)
 	rc = legacy_m_msm_sensor_driver_get_gpio_data(&(msm_ois_t->gconf),
 		(&pdev->dev)->of_node);
 	if (rc < 0) {
-		pr_err("%s: No/Error OIS GPIO\n", __func__);
+		pr_err("%s: OIS GPIO configuration failed: %d\n", __func__, rc);
+		kfree(msm_ois_t->vreg_cfg.cam_vreg);
+		goto release_memory;
 	} else {
 		msm_ois_t->cam_pinctrl_status = 1;
 		rc = legacy_m_msm_camera_pinctrl_init(
