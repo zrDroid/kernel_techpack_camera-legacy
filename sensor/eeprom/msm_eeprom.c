@@ -985,7 +985,7 @@ static int msm_eeprom_get_dt_data(struct msm_eeprom_ctrl_t *e_ctrl)
 			power_info->cam_vreg, power_info->num_vreg,
 			power_info);
 		if (rc < 0)
-			goto ERROR1;
+			goto FREE_VREG;
 	}
 
 	gconf = kzalloc(sizeof(*gconf), GFP_KERNEL);
@@ -1053,9 +1053,10 @@ ERROR4:
 ERROR3:
 	kfree(gconf);
 ERROR2:
-	kfree(power_info->cam_vreg);
-ERROR1:
+	kfree(power_info->power_down_setting);
 	kfree(power_info->power_setting);
+FREE_VREG:
+	kfree(power_info->cam_vreg);
 	return rc;
 }
 
