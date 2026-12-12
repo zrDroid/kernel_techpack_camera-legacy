@@ -1016,7 +1016,6 @@ static int csid_probe(struct platform_device *pdev)
 
 	v4l2_subdev_init(&new_csid_dev->msm_sd.sd, &msm_csid_subdev_ops);
 	v4l2_set_subdevdata(&new_csid_dev->msm_sd.sd, new_csid_dev);
-	platform_set_drvdata(pdev, &new_csid_dev->msm_sd.sd);
 	mutex_init(&new_csid_dev->mutex);
 
 	if (pdev->dev.of_node) {
@@ -1047,7 +1046,6 @@ static int csid_probe(struct platform_device *pdev)
 		&new_csid_dev->csid_clk, &new_csid_dev->num_clk);
 	if (rc < 0) {
 		pr_err("%s: legacy_m_msm_camera_get_clk_info failed", __func__);
-		rc = -EFAULT;
 		goto csid_no_resource;
 	}
 
@@ -1064,7 +1062,7 @@ static int csid_probe(struct platform_device *pdev)
 		pr_err("%s: invalid reg count = %d, max is %d\n", __func__,
 			new_csid_dev->regulator_count, MAX_REGULATOR);
 		rc = -EFAULT;
-		goto csid_no_resource;
+		goto csid_invalid_vreg_data;
 	}
 
 	new_csid_dev->base = legacy_m_msm_camera_get_reg_base(pdev, "csid", true);
@@ -1084,30 +1082,8 @@ static int csid_probe(struct platform_device *pdev)
 	new_csid_dev->msm_sd.sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	snprintf(new_csid_dev->msm_sd.sd.name,
 			ARRAY_SIZE(new_csid_dev->msm_sd.sd.name), "msm_csid");
-	media_entity_pads_init(&new_csid_dev->msm_sd.sd.entity, 0, NULL);
 	new_csid_dev->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_CSID;
 	new_csid_dev->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x5;
-	legacy_m_msm_sd_register(&new_csid_dev->msm_sd);
-
-#ifdef CONFIG_COMPAT
-	legacy_m_msm_cam_copy_v4l2_subdev_fops(&msm_csid_v4l2_subdev_fops);
-	msm_csid_v4l2_subdev_fops.compat_ioctl32 = msm_csid_subdev_fops_ioctl32;
-	new_csid_dev->msm_sd.sd.devnode->fops = &msm_csid_v4l2_subdev_fops;
-#endif
-
-	rc = legacy_m_msm_camera_register_irq(pdev, new_csid_dev->irq,
-		msm_csid_irq, IRQF_TRIGGER_RISING, "csid", new_csid_dev);
-	if (rc < 0) {
-		pr_err("%s: irq request fail\n", __func__);
-		rc = -EBUSY;
-		goto csid_invalid_irq;
-	}
-	rc = legacy_m_msm_camera_enable_irq(new_csid_dev->irq, false);
-	if (rc < 0) {
-		pr_err("%s Error registering irq ", __func__);
-		rc = -EBUSY;
-		goto csid_invalid_irq;
-	}
 
 	if (of_device_is_compatible(new_csid_dev->pdev->dev.of_node,
 		"qcom,csid-v2.0")) {
@@ -1189,8 +1165,41 @@ static int csid_probe(struct platform_device *pdev)
 	}
 
 	new_csid_dev->csid_state = CSID_POWER_DOWN;
+	init_completion(&new_csid_dev->reset_complete);
+
+	rc = legacy_m_msm_camera_register_irq(pdev, new_csid_dev->irq,
+		msm_csid_irq, IRQF_TRIGGER_RISING, "csid", new_csid_dev);
+	if (rc < 0) {
+		pr_err("%s: irq request fail\n", __func__);
+		goto csid_invalid_irq;
+	}
+	rc = legacy_m_msm_camera_enable_irq(new_csid_dev->irq, false);
+	if (rc < 0) {
+		pr_err("%s Error registering irq ", __func__);
+		goto csid_unregister_irq;
+	}
+
+	rc = media_entity_pads_init(&new_csid_dev->msm_sd.sd.entity, 0, NULL);
+	if (rc < 0)
+		goto csid_unregister_irq;
+
+	rc = legacy_m_msm_sd_register(&new_csid_dev->msm_sd);
+	if (rc < 0) {
+		media_entity_cleanup(&new_csid_dev->msm_sd.sd.entity);
+		goto csid_unregister_irq;
+	}
+
+#ifdef CONFIG_COMPAT
+	legacy_m_msm_cam_copy_v4l2_subdev_fops(&msm_csid_v4l2_subdev_fops);
+	msm_csid_v4l2_subdev_fops.compat_ioctl32 = msm_csid_subdev_fops_ioctl32;
+	new_csid_dev->msm_sd.sd.devnode->fops = &msm_csid_v4l2_subdev_fops;
+#endif
+
+	platform_set_drvdata(pdev, &new_csid_dev->msm_sd.sd);
 	return 0;
 
+csid_unregister_irq:
+	legacy_m_msm_camera_unregister_irq(pdev, new_csid_dev->irq, new_csid_dev);
 csid_invalid_irq:
 	legacy_m_msm_camera_put_reg_base(pdev, new_csid_dev->base, "csid", true);
 csid_invalid_vreg_data:

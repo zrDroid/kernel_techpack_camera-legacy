@@ -1400,11 +1400,11 @@ static int csiphy_probe(struct platform_device *pdev)
 		GFP_KERNEL);
 	if (!new_csiphy_dev->ctrl_reg) {
 		pr_err("%s:%d kzalloc failed\n", __func__, __LINE__);
+		kfree(new_csiphy_dev);
 		return -ENOMEM;
 	}
 	v4l2_subdev_init(&new_csiphy_dev->msm_sd.sd, &msm_csiphy_subdev_ops);
 	v4l2_set_subdevdata(&new_csiphy_dev->msm_sd.sd, new_csiphy_dev);
-	platform_set_drvdata(pdev, &new_csiphy_dev->msm_sd.sd);
 
 	mutex_init(&new_csiphy_dev->mutex);
 
@@ -1419,10 +1419,8 @@ static int csiphy_probe(struct platform_device *pdev)
 	new_csiphy_dev->msm_sd.sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	snprintf(new_csiphy_dev->msm_sd.sd.name,
 		ARRAY_SIZE(new_csiphy_dev->msm_sd.sd.name), "msm_csiphy");
-	media_entity_pads_init(&new_csiphy_dev->msm_sd.sd.entity, 0, NULL);
 	new_csiphy_dev->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_CSIPHY;
 	new_csiphy_dev->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x4;
-	legacy_m_msm_sd_register(&new_csiphy_dev->msm_sd);
 
 	new_csiphy_dev->csiphy_3phase = 0;
 	new_csiphy_dev->num_irq_registers = 0x8;
@@ -1489,15 +1487,14 @@ static int csiphy_probe(struct platform_device *pdev)
 	rc = msm_csiphy_get_clk_info(new_csiphy_dev, pdev);
 	if (rc < 0) {
 		pr_err("%s: msm_csiphy_get_clk_info() failed", __func__);
-		rc =  -EFAULT;
-		goto csiphy_no_resource;
+		goto csiphy_free_vreg;
 	}
 
 	new_csiphy_dev->base = legacy_m_msm_camera_get_reg_base(pdev, "csiphy", true);
 	if (!new_csiphy_dev->base) {
 		pr_err("%s: no mem resource?\n", __func__);
 		rc = -ENODEV;
-		goto csiphy_no_resource;
+		goto csiphy_free_vreg;
 	}
 
 	if (new_csiphy_dev->hw_dts_version >= CSIPHY_VERSION_V30) {
@@ -1523,6 +1520,17 @@ static int csiphy_probe(struct platform_device *pdev)
 		goto csiphy_no_irq_resource;
 	}
 	legacy_m_msm_camera_enable_irq(new_csiphy_dev->irq, false);
+	new_csiphy_dev->csiphy_state = CSIPHY_POWER_DOWN;
+
+	rc = media_entity_pads_init(&new_csiphy_dev->msm_sd.sd.entity, 0, NULL);
+	if (rc < 0)
+		goto csiphy_unregister_irq;
+
+	rc = legacy_m_msm_sd_register(&new_csiphy_dev->msm_sd);
+	if (rc < 0) {
+		media_entity_cleanup(&new_csiphy_dev->msm_sd.sd.entity);
+		goto csiphy_unregister_irq;
+	}
 
 	legacy_m_msm_cam_copy_v4l2_subdev_fops(&msm_csiphy_v4l2_subdev_fops);
 #ifdef CONFIG_COMPAT
@@ -1531,9 +1539,11 @@ static int csiphy_probe(struct platform_device *pdev)
 #endif
 	new_csiphy_dev->msm_sd.sd.devnode->fops =
 		&msm_csiphy_v4l2_subdev_fops;
-	new_csiphy_dev->csiphy_state = CSIPHY_POWER_DOWN;
+	platform_set_drvdata(pdev, &new_csiphy_dev->msm_sd.sd);
 	return 0;
 
+csiphy_unregister_irq:
+	legacy_m_msm_camera_unregister_irq(pdev, new_csiphy_dev->irq, new_csiphy_dev);
 csiphy_no_irq_resource:
 	if (new_csiphy_dev->hw_dts_version >= CSIPHY_VERSION_V30) {
 		legacy_m_msm_camera_put_reg_base(pdev, new_csiphy_dev->clk_mux_base,
@@ -1541,6 +1551,8 @@ csiphy_no_irq_resource:
 	}
 csiphy_no_mux_resource:
 	legacy_m_msm_camera_put_reg_base(pdev, new_csiphy_dev->base, "csiphy", true);
+csiphy_free_vreg:
+	kfree(new_csiphy_dev->csiphy_vreg);
 csiphy_no_resource:
 	mutex_destroy(&new_csiphy_dev->mutex);
 	kfree(new_csiphy_dev->ctrl_reg);
