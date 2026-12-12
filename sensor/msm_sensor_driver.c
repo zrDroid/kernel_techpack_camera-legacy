@@ -768,7 +768,7 @@ int32_t legacy_m_msm_sensor_driver_probe(void *setting,
 	}
 
 	/* Extract s_ctrl from camera id */
-	s_ctrl = g_sctrl[slave_info->camera_id];
+	s_ctrl = smp_load_acquire(&g_sctrl[slave_info->camera_id]);
 	if (!s_ctrl) {
 		pr_err("failed: s_ctrl %pK for camera_id %d", s_ctrl,
 			slave_info->camera_id);
@@ -1109,6 +1109,26 @@ FREE_SENSOR_DATA:
 	return rc;
 }
 
+static void msm_sensor_driver_free_dt_data(struct msm_sensor_ctrl_t *s_ctrl)
+{
+	kfree(s_ctrl->sensordata->power_info.gpio_conf->gpio_num_info);
+	kfree(s_ctrl->sensordata->power_info.gpio_conf->cam_gpio_req_tbl);
+	kfree(s_ctrl->sensordata->power_info.gpio_conf);
+	kfree(s_ctrl->sensordata->power_info.cam_vreg);
+	kfree(s_ctrl->sensordata->sensor_info);
+	kfree(s_ctrl->sensordata);
+}
+
+static void msm_sensor_driver_free_parsed_data(
+	struct msm_sensor_ctrl_t *s_ctrl)
+{
+	kfree(s_ctrl->sensor_i2c_client->cci_client);
+	msm_sensor_driver_free_dt_data(s_ctrl);
+	mutex_destroy(s_ctrl->msm_sensor_mutex);
+	kfree(s_ctrl->msm_sensor_mutex);
+	kfree(s_ctrl->sensor_i2c_client);
+}
+
 static int32_t msm_sensor_driver_parse(struct msm_sensor_ctrl_t *s_ctrl)
 {
 	int32_t                   rc = 0;
@@ -1158,18 +1178,11 @@ static int32_t msm_sensor_driver_parse(struct msm_sensor_ctrl_t *s_ctrl)
 		goto FREE_DT_DATA;
 	}
 
-	/* Store sensor control structure in static database */
-	g_sctrl[s_ctrl->id] = s_ctrl;
-	CDBG("g_sctrl[%d] %pK", s_ctrl->id, g_sctrl[s_ctrl->id]);
-
 	return rc;
 
 FREE_DT_DATA:
-	kfree(s_ctrl->sensordata->power_info.gpio_conf->gpio_num_info);
-	kfree(s_ctrl->sensordata->power_info.gpio_conf->cam_gpio_req_tbl);
-	kfree(s_ctrl->sensordata->power_info.gpio_conf);
-	kfree(s_ctrl->sensordata->power_info.cam_vreg);
-	kfree(s_ctrl->sensordata);
+	msm_sensor_driver_free_dt_data(s_ctrl);
+	mutex_destroy(s_ctrl->msm_sensor_mutex);
 FREE_MUTEX:
 	kfree(s_ctrl->msm_sensor_mutex);
 FREE_SENSOR_I2C_CLIENT:
@@ -1186,8 +1199,6 @@ static int32_t msm_sensor_driver_platform_probe(struct platform_device *pdev)
 	s_ctrl = kzalloc(sizeof(*s_ctrl), GFP_KERNEL);
 	if (!s_ctrl)
 		return -ENOMEM;
-
-	platform_set_drvdata(pdev, s_ctrl);
 
 	/* Initialize sensor device type */
 	s_ctrl->sensor_device_type = MSM_CAMERA_PLATFORM_DEVICE;
@@ -1209,7 +1220,7 @@ static int32_t msm_sensor_driver_platform_probe(struct platform_device *pdev)
 		&s_ctrl->sensordata->power_info.clk_info_size);
 	if (rc < 0) {
 		pr_err("failed: legacy_m_msm_camera_get_clk_info rc %d", rc);
-		goto FREE_S_CTRL;
+		goto FREE_PARSED_DATA;
 	}
 
 	/* Fill platform device id*/
@@ -1217,7 +1228,11 @@ static int32_t msm_sensor_driver_platform_probe(struct platform_device *pdev)
 
 	/* Fill device in power info */
 	s_ctrl->sensordata->power_info.dev = &pdev->dev;
+	platform_set_drvdata(pdev, s_ctrl);
+	smp_store_release(&g_sctrl[s_ctrl->id], s_ctrl);
 	return rc;
+FREE_PARSED_DATA:
+	msm_sensor_driver_free_parsed_data(s_ctrl);
 FREE_S_CTRL:
 	kfree(s_ctrl);
 	return rc;
@@ -1242,8 +1257,6 @@ static int32_t msm_sensor_driver_i2c_probe(struct i2c_client *client,
 	if (!s_ctrl)
 		return -ENOMEM;
 
-	i2c_set_clientdata(client, s_ctrl);
-
 	/* Initialize sensor device type */
 	s_ctrl->sensor_device_type = MSM_CAMERA_I2C_DEVICE;
 	s_ctrl->of_node = client->dev.of_node;
@@ -1266,9 +1279,13 @@ static int32_t msm_sensor_driver_i2c_probe(struct i2c_client *client,
 		&s_ctrl->sensordata->power_info.clk_info_size);
 	if (rc < 0) {
 		pr_err("failed: legacy_m_msm_camera_i2c_dev_get_clk_info rc %d", rc);
-		goto FREE_S_CTRL;
+		goto FREE_PARSED_DATA;
 	}
+	i2c_set_clientdata(client, s_ctrl);
+	smp_store_release(&g_sctrl[s_ctrl->id], s_ctrl);
 	return rc;
+FREE_PARSED_DATA:
+	msm_sensor_driver_free_parsed_data(s_ctrl);
 FREE_S_CTRL:
 	kfree(s_ctrl);
 	return rc;
