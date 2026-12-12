@@ -404,7 +404,7 @@ int legacy_m_msm_camera_clk_enable(struct device *dev,
 		}
 	} else {
 		for (i = num_clk - 1; i >= 0; i--) {
-			if ((*clk_ptr)[i] != NULL) {
+			if (clk_ptr[i] != NULL) {
 				CDBG("%s disable %s\n", __func__,
 					clk_info[i].clk_name);
 				clk_disable_unprepare(clk_ptr[i]);
@@ -416,7 +416,7 @@ int legacy_m_msm_camera_clk_enable(struct device *dev,
 cam_clk_enable_err:
 cam_clk_set_err:
 	for (i--; i >= 0; i--) {
-		if ((*clk_ptr)[i] != NULL)
+		if (clk_ptr[i] != NULL)
 			clk_disable_unprepare(clk_ptr[i]);
 	}
 	return rc;
