@@ -46,7 +46,7 @@ static int msm_camera_get_clk_info_internal(struct device *dev,
 			size_t *num_clk)
 {
 	int rc = 0;
-	size_t cnt, tmp;
+	int cnt, tmp;
 	uint32_t *rates, i = 0;
 	const char *clk_ctl = NULL;
 	bool clock_cntl_support = false;
@@ -56,18 +56,18 @@ static int msm_camera_get_clk_info_internal(struct device *dev,
 
 	cnt = of_property_count_strings(of_node, "clock-names");
 	if (cnt <= 0) {
-		pr_err("err: No clocks found in DT=%zu\n", cnt);
+		pr_err("err: No clocks found in DT=%d\n", cnt);
 		return -EINVAL;
 	}
 
 	tmp = of_property_count_u32_elems(of_node, "qcom,clock-rates");
 	if (tmp <= 0) {
-		pr_err("err: No clk rates device tree, count=%zu", tmp);
+		pr_err("err: No clk rates device tree, count=%d", tmp);
 		return -EINVAL;
 	}
 
 	if (cnt != tmp) {
-		pr_err("err: clk name/rates mismatch, strings=%zu, rates=%zu\n",
+		pr_err("err: clk name/rates mismatch, strings=%d, rates=%d\n",
 			cnt, tmp);
 		return -EINVAL;
 	}
@@ -76,12 +76,12 @@ static int msm_camera_get_clk_info_internal(struct device *dev,
 		tmp = of_property_count_strings(of_node,
 				"qcom,clock-control");
 		if (tmp <= 0) {
-			pr_err("err: control strings not found in DT count=%zu",
+			pr_err("err: control strings not found in DT count=%d",
 				tmp);
 			return -EINVAL;
 		}
 		if (cnt != tmp) {
-			pr_err("err: controls mismatch, strings=%zu, ctl=%zu\n",
+			pr_err("err: controls mismatch, strings=%d, ctl=%d\n",
 				cnt, tmp);
 			return -EINVAL;
 		}
@@ -123,7 +123,7 @@ static int msm_camera_get_clk_info_internal(struct device *dev,
 			pr_err("%s reading clock-name failed index %d\n",
 				__func__, i);
 			rc = -EINVAL;
-			goto err3;
+			goto err4;
 		}
 
 		CDBG("dbg: clk-name[%d] = %s\n", i, (*clk_info)[i].clk_name);
@@ -134,7 +134,7 @@ static int msm_camera_get_clk_info_internal(struct device *dev,
 				pr_err("%s reading clock-control failed index %d\n",
 					__func__, i);
 				rc = -EINVAL;
-				goto err3;
+				goto err4;
 			}
 
 			if (!strcmp(clk_ctl, "NO_SET_RATE"))
@@ -147,7 +147,7 @@ static int msm_camera_get_clk_info_internal(struct device *dev,
 				pr_err("%s: error: clock control has invalid value\n",
 					 __func__);
 				rc = -EBUSY;
-				goto err3;
+				goto err4;
 			}
 		} else
 			(*clk_info)[i].clk_rate =
@@ -169,8 +169,8 @@ static int msm_camera_get_clk_info_internal(struct device *dev,
 	return rc;
 
 err4:
-	for (--i; i >= 0; i--)
-		devm_clk_put(dev, (*clk_ptr)[i]);
+	while (i)
+		devm_clk_put(dev, (*clk_ptr)[--i]);
 err3:
 	devm_kfree(dev, rates);
 err2:
@@ -280,8 +280,8 @@ int legacy_m_msm_camera_get_clk_info_and_rates(
 			sizeof(uint32_t), GFP_KERNEL);
 		if (!rates[i]) {
 			rc = -ENOMEM;
-			for (--i; i >= 0; i--)
-				devm_kfree(&pdev->dev, rates[i]);
+			while (i)
+				devm_kfree(&pdev->dev, rates[--i]);
 			goto err3;
 		}
 	}
@@ -307,7 +307,7 @@ int legacy_m_msm_camera_get_clk_info_and_rates(
 			pr_err("%s reading clock-name failed index %d\n",
 				__func__, i);
 			rc = -EINVAL;
-			goto err4;
+			goto err5;
 		}
 
 		CDBG("dbg: clk-name[%d] = %s\n", i, clk_info[i].clk_name);
@@ -327,8 +327,8 @@ int legacy_m_msm_camera_get_clk_info_and_rates(
 	return rc;
 
 err5:
-	for (--i; i >= 0; i--)
-		devm_clk_put(&pdev->dev, clks[i]);
+	while (i)
+		devm_clk_put(&pdev->dev, clks[--i]);
 err4:
 	for (i = 0; i < *num_set; i++)
 		devm_kfree(&pdev->dev, rates[i]);
@@ -462,7 +462,7 @@ static int msm_camera_put_clk_info_internal(struct device *dev,
 	int i;
 
 	for (i = cnt - 1; i >= 0; i--) {
-		if (clk_ptr[i] != NULL)
+		if ((*clk_ptr)[i] != NULL)
 			devm_clk_put(dev, (*clk_ptr)[i]);
 
 		CDBG("clk ptr[%d] :%pK\n", i, (*clk_ptr)[i]);
@@ -517,7 +517,7 @@ int legacy_m_msm_camera_put_clk_info_and_rates(struct platform_device *pdev,
 
 	devm_kfree(&pdev->dev, *clk_rates);
 	for (i = cnt - 1; i >= 0; i--) {
-		if (clk_ptr[i] != NULL)
+		if ((*clk_ptr)[i] != NULL)
 			devm_clk_put(&pdev->dev, (*clk_ptr)[i]);
 		CDBG("clk ptr[%d] :%pK\n", i, (*clk_ptr)[i]);
 	}
