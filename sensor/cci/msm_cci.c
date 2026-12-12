@@ -1159,7 +1159,7 @@ static int32_t msm_cci_pinctrl_init(struct cci_device *cci_dev)
 	if (IS_ERR_OR_NULL(cci_pctrl->pinctrl)) {
 		pr_err("%s:%d devm_pinctrl_get cci_pinctrl failed\n",
 			__func__, __LINE__);
-		return -EINVAL;
+		return PTR_ERR(cci_pctrl->pinctrl) ?: -ENODEV;
 	}
 	cci_pctrl->gpio_state_active = pinctrl_lookup_state(
 						cci_pctrl->pinctrl,
@@ -1167,7 +1167,7 @@ static int32_t msm_cci_pinctrl_init(struct cci_device *cci_dev)
 	if (IS_ERR_OR_NULL(cci_pctrl->gpio_state_active)) {
 		pr_err("%s:%d look up state  for active state failed\n",
 			__func__, __LINE__);
-		return -EINVAL;
+		return PTR_ERR(cci_pctrl->gpio_state_active) ?: -ENODEV;
 	}
 	cci_pctrl->gpio_state_suspend = pinctrl_lookup_state(
 						cci_pctrl->pinctrl,
@@ -1175,7 +1175,7 @@ static int32_t msm_cci_pinctrl_init(struct cci_device *cci_dev)
 	if (IS_ERR_OR_NULL(cci_pctrl->gpio_state_suspend)) {
 		pr_err("%s:%d look up state for suspend state failed\n",
 			__func__, __LINE__);
-		return -EINVAL;
+		return PTR_ERR(cci_pctrl->gpio_state_suspend) ?: -ENODEV;
 	}
 	return 0;
 }
@@ -1316,14 +1316,6 @@ static int32_t msm_cci_init(struct v4l2_subdev *sd,
 			mutex_unlock(&cci_dev->cci_master_info[master].mutex);
 		}
 		return 0;
-	}
-	ret = msm_cci_pinctrl_init(cci_dev);
-	if (ret < 0) {
-		pr_err("%s:%d Initialization of pinctrl failed\n",
-				__func__, __LINE__);
-		cci_dev->cci_pinctrl_status = 0;
-	} else {
-		cci_dev->cci_pinctrl_status = 1;
 	}
 	rc = legacy_m_msm_camera_request_gpio_table(cci_dev->cci_gpio_tbl,
 		cci_dev->cci_gpio_tbl_size, 1);
@@ -1522,7 +1514,6 @@ static int32_t msm_cci_release(struct v4l2_subdev *sd)
 			pr_err("%s:%d cannot set pin to active state\n",
 				__func__, __LINE__);
 	}
-	cci_dev->cci_pinctrl_status = 0;
 	legacy_m_msm_camera_request_gpio_table(cci_dev->cci_gpio_tbl,
 		cci_dev->cci_gpio_tbl_size, 0);
 	for (i = 0; i < MASTER_MAX; i++)
@@ -1802,26 +1793,26 @@ static int32_t msm_cci_init_gpio_params(struct cci_device *cci_dev)
 {
 	int32_t rc = 0, i = 0;
 	uint32_t *val_array = NULL;
-	uint8_t tbl_size = 0;
+	int tbl_size;
 	struct device_node *of_node = cci_dev->pdev->dev.of_node;
 	struct gpio *gpio_tbl = NULL;
 
-	cci_dev->cci_gpio_tbl_size = tbl_size = of_gpio_count(of_node);
+	tbl_size = of_gpio_count(of_node);
 	CDBG("%s gpio count %d\n", __func__, tbl_size);
-	if (!tbl_size) {
-		pr_err("%s:%d gpio count 0\n", __func__, __LINE__);
-		return 0;
-	}
+	if (tbl_size < 0)
+		return tbl_size;
+	if (!tbl_size || tbl_size > U8_MAX)
+		return -EINVAL;
 
-	gpio_tbl = cci_dev->cci_gpio_tbl =
-		kzalloc(sizeof(struct gpio) * tbl_size, GFP_KERNEL);
-	if (!gpio_tbl) {
-		pr_err("%s failed %d\n", __func__, __LINE__);
-		return 0;
-	}
+	gpio_tbl = kcalloc(tbl_size, sizeof(*gpio_tbl), GFP_KERNEL);
+	if (!gpio_tbl)
+		return -ENOMEM;
 
 	for (i = 0; i < tbl_size; i++) {
-		gpio_tbl[i].gpio = of_get_gpio(of_node, i);
+		rc = of_get_gpio(of_node, i);
+		if (rc < 0)
+			goto ERROR1;
+		gpio_tbl[i].gpio = rc;
 		CDBG("%s gpio_tbl[%d].gpio = %d\n", __func__, i,
 			gpio_tbl[i].gpio);
 	}
@@ -1857,14 +1848,14 @@ static int32_t msm_cci_init_gpio_params(struct cci_device *cci_dev)
 	}
 
 	kfree(val_array);
-	return rc;
+	cci_dev->cci_gpio_tbl = gpio_tbl;
+	cci_dev->cci_gpio_tbl_size = tbl_size;
+	return 0;
 
 ERROR2:
 	kfree(val_array);
 ERROR1:
-	kfree(cci_dev->cci_gpio_tbl);
-	cci_dev->cci_gpio_tbl = NULL;
-	cci_dev->cci_gpio_tbl_size = 0;
+	kfree(gpio_tbl);
 	return rc;
 }
 
@@ -2010,7 +2001,7 @@ static int msm_cci_probe(struct platform_device *pdev)
 	snprintf(new_cci_dev->msm_sd.sd.name,
 			ARRAY_SIZE(new_cci_dev->msm_sd.sd.name), "msm_cci");
 	v4l2_set_subdevdata(&new_cci_dev->msm_sd.sd, new_cci_dev);
-	platform_set_drvdata(pdev, &new_cci_dev->msm_sd.sd);
+	new_cci_dev->pdev = pdev;
 	CDBG("%s sd %pK\n", __func__, &new_cci_dev->msm_sd.sd);
 	if (pdev->dev.of_node)
 		of_property_read_u32((&pdev->dev)->of_node,
@@ -2023,8 +2014,14 @@ static int msm_cci_probe(struct platform_device *pdev)
 	if (rc < 0) {
 		pr_err("%s: msm_cci_get_clk_info() failed", __func__);
 		kfree(new_cci_dev);
-		return -EFAULT;
+		return rc;
 	}
+
+	/* Keep one handle for all CCI power cycles. */
+	rc = msm_cci_pinctrl_init(new_cci_dev);
+	if (rc < 0)
+		goto cci_no_resource;
+	new_cci_dev->cci_pinctrl_status = 1;
 
 	new_cci_dev->ref_count = 0;
 	new_cci_dev->base = legacy_m_msm_camera_get_reg_base(pdev, "cci", true);
@@ -2037,12 +2034,13 @@ static int msm_cci_probe(struct platform_device *pdev)
 	if (!new_cci_dev->irq) {
 		pr_err("%s: no irq resource?\n", __func__);
 		rc = -ENODEV;
-		goto cci_no_resource;
+		goto cci_release_mem;
 	}
 	CDBG("%s line %d cci irq start %d end %d\n", __func__,
 		__LINE__,
 		(int) new_cci_dev->irq->start,
 		(int) new_cci_dev->irq->end);
+	msm_cci_init_cci_params(new_cci_dev);
 	rc = legacy_m_msm_camera_register_irq(pdev, new_cci_dev->irq,
 		msm_cci_irq, IRQF_TRIGGER_RISING, "cci", new_cci_dev);
 	if (rc < 0) {
@@ -2052,19 +2050,11 @@ static int msm_cci_probe(struct platform_device *pdev)
 	}
 
 	legacy_m_msm_camera_enable_irq(new_cci_dev->irq, false);
-	new_cci_dev->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x6;
-	legacy_m_msm_sd_register(&new_cci_dev->msm_sd);
-	new_cci_dev->pdev = pdev;
-	msm_cci_init_cci_params(new_cci_dev);
-	msm_cci_init_clk_params(new_cci_dev);
-	msm_cci_init_gpio_params(new_cci_dev);
-
 	rc = legacy_m_msm_camera_get_dt_vreg_data(new_cci_dev->pdev->dev.of_node,
 		&(new_cci_dev->cci_vreg), &(new_cci_dev->regulator_count));
 	if (rc < 0) {
 		pr_err("%s: legacy_m_msm_camera_get_dt_vreg_data fail\n", __func__);
-		rc = -EFAULT;
-		goto cci_release_mem;
+		goto cci_unregister_irq;
 	}
 
 	if ((new_cci_dev->regulator_count < 0) ||
@@ -2075,23 +2065,43 @@ static int msm_cci_probe(struct platform_device *pdev)
 		goto cci_invalid_vreg_data;
 	}
 
-	rc = of_platform_populate(pdev->dev.of_node, NULL, NULL, &pdev->dev);
-	if (rc)
-		pr_err("%s: failed to add child nodes, rc=%d\n", __func__, rc);
+	msm_cci_init_clk_params(new_cci_dev);
+	rc = msm_cci_init_gpio_params(new_cci_dev);
+	if (rc < 0)
+		goto cci_invalid_vreg_data;
+
 	new_cci_dev->cci_state = CCI_STATE_DISABLED;
-	g_cci_subdev = &new_cci_dev->msm_sd.sd;
 	for (i = 0; i < MASTER_MAX; i++) {
 		new_cci_dev->write_wq[i] = create_singlethread_workqueue(
 								"msm_cci_wq");
-		if (!new_cci_dev->write_wq[i])
-			pr_err("Failed to create write wq\n");
+		if (!new_cci_dev->write_wq[i]) {
+			rc = -ENOMEM;
+			goto cci_free_workqueues;
+		}
 	}
+
+	new_cci_dev->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x6;
+	rc = legacy_m_msm_sd_register(&new_cci_dev->msm_sd);
+	if (rc < 0)
+		goto cci_free_workqueues;
+
+	platform_set_drvdata(pdev, &new_cci_dev->msm_sd.sd);
+	g_cci_subdev = &new_cci_dev->msm_sd.sd;
+	rc = of_platform_populate(pdev->dev.of_node, NULL, NULL, &pdev->dev);
+	if (rc)
+		pr_err("%s: failed to add child nodes, rc=%d\n", __func__, rc);
 	CDBG("%s cci subdev %pK\n", __func__, &new_cci_dev->msm_sd.sd);
 	CDBG("%s line %d\n", __func__, __LINE__);
 	return 0;
 
+cci_free_workqueues:
+	while (i)
+		destroy_workqueue(new_cci_dev->write_wq[--i]);
+	kfree(new_cci_dev->cci_gpio_tbl);
 cci_invalid_vreg_data:
 	kfree(new_cci_dev->cci_vreg);
+cci_unregister_irq:
+	legacy_m_msm_camera_unregister_irq(pdev, new_cci_dev->irq, new_cci_dev);
 cci_release_mem:
 	legacy_m_msm_camera_put_reg_base(pdev, new_cci_dev->base, "cci", true);
 cci_no_resource:
