@@ -1624,6 +1624,8 @@ static int ispif_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	}
 
+	mutex_init(&ispif->mutex);
+
 	if (pdev->dev.of_node) {
 		of_property_read_u32((&pdev->dev)->of_node,
 		"cell-index", &pdev->id);
@@ -1643,15 +1645,29 @@ static int ispif_probe(struct platform_device *pdev)
 	rc = legacy_m_msm_ispif_get_clk_info(ispif, pdev);
 	if (rc < 0) {
 		pr_err("%s: msm_isp_get_clk_info() failed", __func__);
-		rc = -EFAULT;
 		goto get_clk_fail;
 	}
-	mutex_init(&ispif->mutex);
 	ispif->base = legacy_m_msm_camera_get_reg_base(pdev, "ispif", 1);
 	if (!ispif->base) {
 		rc = -ENOMEM;
-		goto reg_base_fail;
+		goto get_clk_fail;
 	}
+
+	ispif->pdev = pdev;
+	ispif->ispif_state = ISPIF_POWER_DOWN;
+	ispif->open_cnt = 0;
+	init_completion(&ispif->reset_complete[VFE0]);
+	init_completion(&ispif->reset_complete[VFE1]);
+	atomic_set(&ispif->reset_trig[VFE0], 0);
+	atomic_set(&ispif->reset_trig[VFE1], 0);
+
+	v4l2_subdev_init(&ispif->msm_sd.sd, &msm_ispif_subdev_ops);
+	ispif->msm_sd.sd.internal_ops = &msm_ispif_internal_ops;
+	ispif->msm_sd.sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
+
+	snprintf(ispif->msm_sd.sd.name,
+		ARRAY_SIZE(ispif->msm_sd.sd.name), MSM_ISPIF_DRV_NAME);
+	v4l2_set_subdevdata(&ispif->msm_sd.sd, ispif);
 
 	ispif->irq = legacy_m_msm_camera_get_irq(pdev, "ispif");
 	if (!ispif->irq) {
@@ -1668,25 +1684,16 @@ static int ispif_probe(struct platform_device *pdev)
 	if (rc)
 		goto sd_reg_fail;
 
-	ispif->pdev = pdev;
-
-	v4l2_subdev_init(&ispif->msm_sd.sd, &msm_ispif_subdev_ops);
-	ispif->msm_sd.sd.internal_ops = &msm_ispif_internal_ops;
-	ispif->msm_sd.sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
-
-	snprintf(ispif->msm_sd.sd.name,
-		ARRAY_SIZE(ispif->msm_sd.sd.name), MSM_ISPIF_DRV_NAME);
-	v4l2_set_subdevdata(&ispif->msm_sd.sd, ispif);
-
-	platform_set_drvdata(pdev, &ispif->msm_sd.sd);
-
-	media_entity_pads_init(&ispif->msm_sd.sd.entity, 0, NULL);
+	rc = media_entity_pads_init(&ispif->msm_sd.sd.entity, 0, NULL);
+	if (rc < 0)
+		goto sd_reg_fail;
 	ispif->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_ISPIF;
 	ispif->msm_sd.sd.entity.name = pdev->name;
 	ispif->msm_sd.close_seq = MSM_SD_CLOSE_1ST_CATEGORY | 0x1;
 	rc = legacy_m_msm_sd_register(&ispif->msm_sd);
 	if (rc) {
 		pr_err("%s: legacy_m_msm_sd_register error = %d\n", __func__, rc);
+		media_entity_cleanup(&ispif->msm_sd.sd.entity);
 		goto sd_reg_fail;
 	}
 	legacy_m_msm_cam_copy_v4l2_subdev_fops(&msm_ispif_v4l2_subdev_fops);
@@ -1696,22 +1703,13 @@ static int ispif_probe(struct platform_device *pdev)
 	msm_ispif_v4l2_subdev_fops.compat_ioctl32 = msm_ispif_subdev_fops_ioctl;
 #endif
 	ispif->msm_sd.sd.devnode->fops = &msm_ispif_v4l2_subdev_fops;
-	ispif->ispif_state = ISPIF_POWER_DOWN;
-	ispif->open_cnt = 0;
-	init_completion(&ispif->reset_complete[VFE0]);
-	init_completion(&ispif->reset_complete[VFE1]);
-	atomic_set(&ispif->reset_trig[VFE0], 0);
-	atomic_set(&ispif->reset_trig[VFE1], 0);
+	platform_set_drvdata(pdev, &ispif->msm_sd.sd);
 	return 0;
 
 sd_reg_fail:
 	legacy_m_msm_camera_unregister_irq(pdev, ispif->irq, ispif);
 get_irq_fail:
 	legacy_m_msm_camera_put_reg_base(pdev, ispif->base, "ispif", 1);
-reg_base_fail:
-	legacy_m_msm_camera_put_clk_info(pdev, &ispif->ahb_clk_info,
-		&ispif->ahb_clk,
-		ispif->num_ahb_clk + ispif->num_clk);
 get_clk_fail:
 	msm_ispif_put_regulator(ispif);
 regulator_fail:
