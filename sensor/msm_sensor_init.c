@@ -180,6 +180,7 @@ static int __init msm_sensor_init_module(void)
 
 	/* Initialize mutex */
 	mutex_init(&s_init->imutex);
+	init_waitqueue_head(&s_init->state_wait);
 
 	/* Create /dev/v4l-subdevX for msm_sensor_init */
 	v4l2_subdev_init(&s_init->msm_sd.sd, &msm_sensor_init_subdev_ops);
@@ -188,13 +189,16 @@ static int __init msm_sensor_init_module(void)
 	v4l2_set_subdevdata(&s_init->msm_sd.sd, s_init);
 	s_init->msm_sd.sd.internal_ops = &msm_sensor_init_internal_ops;
 	s_init->msm_sd.sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
-	media_entity_pads_init(&s_init->msm_sd.sd.entity, 0, NULL);
+	ret = media_entity_pads_init(&s_init->msm_sd.sd.entity, 0, NULL);
+	if (ret < 0)
+		goto error;
 	s_init->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_SENSOR_INIT;
 	s_init->msm_sd.sd.entity.name = s_init->msm_sd.sd.name;
 	s_init->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x6;
 	ret = legacy_m_msm_sd_register(&s_init->msm_sd);
 	if (ret) {
 		CDBG("%s: legacy_m_msm_sd_register error = %d\n", __func__, ret);
+		media_entity_cleanup(&s_init->msm_sd.sd.entity);
 		goto error;
 	}
 	legacy_m_msm_cam_copy_v4l2_subdev_fops(&msm_sensor_init_v4l2_subdev_fops);
@@ -204,8 +208,6 @@ static int __init msm_sensor_init_module(void)
 #endif
 	s_init->msm_sd.sd.devnode->fops =
 		&msm_sensor_init_v4l2_subdev_fops;
-
-	init_waitqueue_head(&s_init->state_wait);
 
 	return 0;
 error:
