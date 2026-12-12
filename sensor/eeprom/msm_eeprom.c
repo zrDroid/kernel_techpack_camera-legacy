@@ -1713,7 +1713,7 @@ static int msm_eeprom_platform_probe(struct platform_device *pdev)
 			&temp);
 		if (rc < 0) {
 			pr_err("%s failed rc %d\n", __func__, rc);
-			goto board_free;
+			goto dt_free;
 		}
 
 		rc = of_property_read_u32(of_node, "qcom,i2c-freq-mode",
@@ -1738,7 +1738,7 @@ static int msm_eeprom_platform_probe(struct platform_device *pdev)
 
 		rc = msm_eeprom_parse_memory_map(of_node, &e_ctrl->cal_data);
 		if (rc < 0)
-			goto board_free;
+			goto dt_free;
 
 		rc = legacy_m_msm_camera_power_up(power_info, e_ctrl->eeprom_device_type,
 			&e_ctrl->i2c_client);
@@ -1775,13 +1775,13 @@ static int msm_eeprom_platform_probe(struct platform_device *pdev)
 		ARRAY_SIZE(e_ctrl->msm_sd.sd.name), "msm_eeprom");
 	rc = media_entity_pads_init(&e_ctrl->msm_sd.sd.entity, 0, NULL);
 	if (rc < 0)
-		goto registration_fail;
+		goto memdata_free;
 
 	e_ctrl->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_EEPROM;
 	rc = legacy_m_msm_sd_register(&e_ctrl->msm_sd);
 	if (rc < 0) {
 		media_entity_cleanup(&e_ctrl->msm_sd.sd.entity);
-		goto registration_fail;
+		goto memdata_free;
 	}
 
 #ifdef CONFIG_COMPAT
@@ -1796,22 +1796,19 @@ static int msm_eeprom_platform_probe(struct platform_device *pdev)
 	CDBG("%s X\n", __func__);
 	return rc;
 
-registration_fail:
-	legacy_m_msm_camera_put_clk_info(pdev, &power_info->clk_info,
-		&power_info->clk_ptr, power_info->clk_info_size);
-	kfree(power_info->power_down_setting);
-	kfree(power_info->power_setting);
-	kfree(power_info->cam_vreg);
-	goto memdata_free;
-
 power_down:
 	legacy_m_msm_camera_power_down(power_info, e_ctrl->eeprom_device_type,
 		&e_ctrl->i2c_client);
 memdata_free:
 	kfree(e_ctrl->cal_data.mapdata);
 	kfree(e_ctrl->cal_data.map);
+dt_free:
+	msm_eeprom_free_gpio_conf(power_info->gpio_conf);
+	kfree(power_info->power_down_setting);
+	kfree(power_info->power_setting);
+	kfree(power_info->cam_vreg);
 board_free:
-	msm_eeprom_free_gpio_conf(e_ctrl->eboard_info->power_info.gpio_conf);
+	/* Clock handles and arrays are device-managed. */
 	kfree(e_ctrl->eboard_info);
 cciclient_free:
 	kfree(e_ctrl->i2c_client.cci_client);
