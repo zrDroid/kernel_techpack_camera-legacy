@@ -4153,6 +4153,7 @@ static struct platform_driver cpp_driver = {
 	.driver = {
 		.name = MSM_CPP_DRV_NAME,
 		.owner = THIS_MODULE,
+		.suppress_bind_attrs = true,
 		.of_match_table = msm_cpp_dt_match,
 	},
 };

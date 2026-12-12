@@ -2128,6 +2128,7 @@ static struct platform_driver cci_driver = {
 	.driver = {
 		.name = MSM_CCI_DRV_NAME,
 		.owner = THIS_MODULE,
+		.suppress_bind_attrs = true,
 		.of_match_table = msm_cci_dt_match,
 	},
 };
