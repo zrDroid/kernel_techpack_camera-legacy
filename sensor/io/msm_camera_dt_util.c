@@ -674,11 +674,16 @@ int legacy_m_msm_camera_get_dt_gpio_req_tbl(struct device_node *of_node,
 	if (!of_get_property(of_node, "qcom,gpio-req-tbl-num", &count))
 		return 0;
 
+	if (count % sizeof(uint32_t))
+		return -EINVAL;
 	count /= sizeof(uint32_t);
 	if (!count) {
 		pr_err("%s qcom,gpio-req-tbl-num 0\n", __func__);
 		return 0;
 	}
+
+	if (count > U8_MAX)
+		return -EOVERFLOW;
 
 	val_array = kzalloc(sizeof(uint32_t) * count, GFP_KERNEL);
 	if (!val_array) {
@@ -693,7 +698,6 @@ int legacy_m_msm_camera_get_dt_gpio_req_tbl(struct device_node *of_node,
 		rc = -ENOMEM;
 		goto ERROR1;
 	}
-	gconf->cam_gpio_req_tbl_size = count;
 
 	rc = of_property_read_u32_array(of_node, "qcom,gpio-req-tbl-num",
 		val_array, count);
@@ -705,7 +709,8 @@ int legacy_m_msm_camera_get_dt_gpio_req_tbl(struct device_node *of_node,
 		if (val_array[i] >= gpio_array_size) {
 			pr_err("%s gpio req tbl index %d invalid\n",
 				__func__, val_array[i]);
-			return -EINVAL;
+			rc = -EINVAL;
+			goto ERROR2;
 		}
 		gconf->cam_gpio_req_tbl[i].gpio = gpio_array[val_array[i]];
 		CDBG("%s cam_gpio_req_tbl[%d].gpio = %d\n", __func__, i,
@@ -736,11 +741,13 @@ int legacy_m_msm_camera_get_dt_gpio_req_tbl(struct device_node *of_node,
 		}
 	}
 
+	gconf->cam_gpio_req_tbl_size = count;
 	kfree(val_array);
 	return rc;
 
 ERROR2:
 	kfree(gconf->cam_gpio_req_tbl);
+	gconf->cam_gpio_req_tbl = NULL;
 ERROR1:
 	kfree(val_array);
 	gconf->cam_gpio_req_tbl_size = 0;
@@ -751,7 +758,8 @@ int legacy_m_msm_camera_init_gpio_pin_tbl(struct device_node *of_node,
 	struct msm_camera_gpio_conf *gconf, uint16_t *gpio_array,
 	uint16_t gpio_array_size)
 {
-	int rc = 0, val = 0;
+	int rc = 0;
+	u32 val;
 
 	gconf->gpio_num_info = kzalloc(sizeof(struct msm_camera_gpio_num_info),
 		GFP_KERNEL);
@@ -767,7 +775,7 @@ int legacy_m_msm_camera_init_gpio_pin_tbl(struct device_node *of_node,
 				__func__, __LINE__, rc);
 			goto ERROR;
 		} else if (val >= gpio_array_size) {
-			pr_err("%s:%d qcom,gpio-vana invalid %d\n",
+			pr_err("%s:%d qcom,gpio-vana invalid %u\n",
 				__func__, __LINE__, val);
 			rc = -EINVAL;
 			goto ERROR;
@@ -788,8 +796,9 @@ int legacy_m_msm_camera_init_gpio_pin_tbl(struct device_node *of_node,
 				__func__, __LINE__, rc);
 			goto ERROR;
 		} else if (val >= gpio_array_size) {
-			pr_err("%s:%d qcom,gpio-vio invalid %d\n",
+			pr_err("%s:%d qcom,gpio-vio invalid %u\n",
 				__func__, __LINE__, val);
+			rc = -EINVAL;
 			goto ERROR;
 		}
 		gconf->gpio_num_info->gpio_num[SENSOR_GPIO_VIO] =
@@ -808,7 +817,7 @@ int legacy_m_msm_camera_init_gpio_pin_tbl(struct device_node *of_node,
 				__func__, __LINE__, rc);
 			goto ERROR;
 		} else if (val >= gpio_array_size) {
-			pr_err("%s:%d qcom,gpio-vaf invalid %d\n",
+			pr_err("%s:%d qcom,gpio-vaf invalid %u\n",
 				__func__, __LINE__, val);
 			rc = -EINVAL;
 			goto ERROR;
@@ -829,7 +838,7 @@ int legacy_m_msm_camera_init_gpio_pin_tbl(struct device_node *of_node,
 				__func__, __LINE__, rc);
 			goto ERROR;
 		} else if (val >= gpio_array_size) {
-			pr_err("%s:%d qcom,gpio-vdig invalid %d\n",
+			pr_err("%s:%d qcom,gpio-vdig invalid %u\n",
 				__func__, __LINE__, val);
 			rc = -EINVAL;
 			goto ERROR;
@@ -850,7 +859,7 @@ int legacy_m_msm_camera_init_gpio_pin_tbl(struct device_node *of_node,
 				__func__, __LINE__, rc);
 			goto ERROR;
 		} else if (val >= gpio_array_size) {
-			pr_err("%s:%d qcom,gpio-reset invalid %d\n",
+			pr_err("%s:%d qcom,gpio-reset invalid %u\n",
 				__func__, __LINE__, val);
 			rc = -EINVAL;
 			goto ERROR;
@@ -871,7 +880,7 @@ int legacy_m_msm_camera_init_gpio_pin_tbl(struct device_node *of_node,
 				__func__, __LINE__, rc);
 			goto ERROR;
 		} else if (val >= gpio_array_size) {
-			pr_err("%s:%d qcom,gpio-standby invalid %d\n",
+			pr_err("%s:%d qcom,gpio-standby invalid %u\n",
 				__func__, __LINE__, val);
 			rc = -EINVAL;
 			goto ERROR;
@@ -892,7 +901,7 @@ int legacy_m_msm_camera_init_gpio_pin_tbl(struct device_node *of_node,
 				__func__, __LINE__, rc);
 			goto ERROR;
 		} else if (val >= gpio_array_size) {
-			pr_err("%s:%d qcom,gpio-af-pwdm invalid %d\n",
+			pr_err("%s:%d qcom,gpio-af-pwdm invalid %u\n",
 				__func__, __LINE__, val);
 			rc = -EINVAL;
 			goto ERROR;
@@ -913,7 +922,7 @@ int legacy_m_msm_camera_init_gpio_pin_tbl(struct device_node *of_node,
 				__func__, __LINE__, rc);
 			goto ERROR;
 		} else if (val >= gpio_array_size) {
-			pr_err("%s:%d qcom,gpio-flash-en invalid %d\n",
+			pr_err("%s:%d qcom,gpio-flash-en invalid %u\n",
 				__func__, __LINE__, val);
 			rc = -EINVAL;
 			goto ERROR;
@@ -934,7 +943,7 @@ int legacy_m_msm_camera_init_gpio_pin_tbl(struct device_node *of_node,
 				__func__, __LINE__, rc);
 			goto ERROR;
 		} else if (val >= gpio_array_size) {
-			pr_err("%s:%d qcom,gpio-flash-now invalid %d\n",
+			pr_err("%s:%d qcom,gpio-flash-now invalid %u\n",
 				__func__, __LINE__, val);
 			rc = -EINVAL;
 			goto ERROR;
@@ -955,7 +964,7 @@ int legacy_m_msm_camera_init_gpio_pin_tbl(struct device_node *of_node,
 				__func__, __LINE__, rc);
 			goto ERROR;
 		} else if (val >= gpio_array_size) {
-			pr_err("%s:%d qcom,gpio-flash-reset invalid %d\n",
+			pr_err("%s:%d qcom,gpio-flash-reset invalid %u\n",
 				__func__, __LINE__, val);
 			rc = -EINVAL;
 			goto ERROR;
@@ -975,7 +984,7 @@ int legacy_m_msm_camera_init_gpio_pin_tbl(struct device_node *of_node,
 				__func__, __LINE__, rc);
 			goto ERROR;
 		} else if (val >= gpio_array_size) {
-			pr_err("%s:%d qcom,gpio-custom1 invalid %d\n",
+			pr_err("%s:%d qcom,gpio-custom1 invalid %u\n",
 				__func__, __LINE__, val);
 			rc = -EINVAL;
 			goto ERROR;
@@ -996,7 +1005,7 @@ int legacy_m_msm_camera_init_gpio_pin_tbl(struct device_node *of_node,
 				__func__, __LINE__, rc);
 			goto ERROR;
 		} else if (val >= gpio_array_size) {
-			pr_err("%s:%d qcom,gpio-custom2 invalid %d\n",
+			pr_err("%s:%d qcom,gpio-custom2 invalid %u\n",
 				__func__, __LINE__, val);
 			rc = -EINVAL;
 			goto ERROR;
@@ -1276,7 +1285,7 @@ int32_t legacy_m_msm_sensor_driver_get_gpio_data(
 {
 	int32_t                      rc = 0, i = 0;
 	uint16_t                    *gpio_array = NULL;
-	int16_t                     gpio_array_size = 0;
+	int                         gpio_array_size;
 	struct msm_camera_gpio_conf *gconf = NULL;
 
 	/* Validate input parameters */
@@ -1285,24 +1294,37 @@ int32_t legacy_m_msm_sensor_driver_get_gpio_data(
 		return -EINVAL;
 	}
 
+	/* No GPIO property is valid for optional camera components. */
+	if (!of_find_property(of_node, "gpios", NULL))
+		return 0;
+
 	gpio_array_size = of_gpio_count(of_node);
 	CDBG("gpio count %d\n", gpio_array_size);
 	if (gpio_array_size <= 0)
-		return 0;
+		return gpio_array_size;
+	if (gpio_array_size > U16_MAX)
+		return -EOVERFLOW;
 
 	gconf = kzalloc(sizeof(struct msm_camera_gpio_conf),
 		GFP_KERNEL);
 	if (!gconf)
 		return -ENOMEM;
 
-	*gpio_conf = gconf;
-
 	gpio_array = kcalloc(gpio_array_size, sizeof(uint16_t), GFP_KERNEL);
-	if (!gpio_array)
+	if (!gpio_array) {
+		rc = -ENOMEM;
 		goto FREE_GPIO_CONF;
+	}
 
 	for (i = 0; i < gpio_array_size; i++) {
-		gpio_array[i] = of_get_gpio(of_node, i);
+		rc = of_get_gpio(of_node, i);
+		if (rc < 0)
+			goto FREE_GPIO_CONF;
+		if (rc > U16_MAX) {
+			rc = -EOVERFLOW;
+			goto FREE_GPIO_CONF;
+		}
+		gpio_array[i] = rc;
 		CDBG("gpio_array[%d] = %d", i, gpio_array[i]);
 	}
 	rc = legacy_m_msm_camera_get_dt_gpio_req_tbl(of_node, gconf, gpio_array,
@@ -1319,6 +1341,7 @@ int32_t legacy_m_msm_sensor_driver_get_gpio_data(
 		goto FREE_GPIO_REQ_TBL;
 	}
 	kfree(gpio_array);
+	*gpio_conf = gconf;
 	return rc;
 
 FREE_GPIO_REQ_TBL:
@@ -1326,7 +1349,6 @@ FREE_GPIO_REQ_TBL:
 FREE_GPIO_CONF:
 	kfree(gconf);
 	kfree(gpio_array);
-	*gpio_conf = NULL;
 	return rc;
 }
 
