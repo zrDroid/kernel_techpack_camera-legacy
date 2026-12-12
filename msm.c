@@ -377,8 +377,7 @@ static inline int __msm_sd_register_subdev(struct v4l2_subdev *sd)
 	return 0;
 
 clean_up:
-	if (sd->devnode)
-		video_unregister_device(sd->devnode);
+	v4l2_device_unregister_subdev(sd);
 	return rc;
 }
 
@@ -403,16 +402,22 @@ static void msm_add_sd_in_position(struct msm_sd_subdev *msm_subdev,
 
 int legacy_m_msm_sd_register(struct msm_sd_subdev *msm_subdev)
 {
+	int rc;
+
 	if (WARN_ON(!msm_subdev))
 		return -EINVAL;
 
 	if (WARN_ON(!msm_v4l2_dev) || WARN_ON(!msm_v4l2_dev->dev))
 		return -EIO;
 
+	rc = __msm_sd_register_subdev(&msm_subdev->sd);
+	if (rc < 0)
+		return rc;
+
 	mutex_lock(&ordered_sd_mtx);
 	msm_add_sd_in_position(msm_subdev, &ordered_sd_list);
 	mutex_unlock(&ordered_sd_mtx);
-	return __msm_sd_register_subdev(&msm_subdev->sd);
+	return 0;
 }
 EXPORT_SYMBOL(legacy_m_msm_sd_register);
 
