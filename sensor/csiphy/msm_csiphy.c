@@ -1593,6 +1593,7 @@ static struct platform_driver csiphy_driver = {
 	.driver = {
 		.name = MSM_CSIPHY_DRV_NAME,
 		.owner = THIS_MODULE,
+		.suppress_bind_attrs = true,
 		.of_match_table = msm_csiphy_dt_match,
 	},
 };

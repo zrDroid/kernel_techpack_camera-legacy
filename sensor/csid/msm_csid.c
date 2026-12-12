@@ -1237,6 +1237,7 @@ static struct platform_driver csid_driver = {
 	.driver = {
 		.name = MSM_CSID_DRV_NAME,
 		.owner = THIS_MODULE,
+		.suppress_bind_attrs = true,
 		.of_match_table = msm_csid_dt_match,
 	},
 };

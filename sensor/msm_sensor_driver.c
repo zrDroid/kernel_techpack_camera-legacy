@@ -67,6 +67,7 @@ static struct platform_driver msm_sensor_platform_driver = {
 	.driver = {
 		.name = "qcom,camera",
 		.owner = THIS_MODULE,
+		.suppress_bind_attrs = true,
 		.of_match_table = msm_sensor_driver_dt_match,
 	},
 	.remove = msm_sensor_platform_remove,
