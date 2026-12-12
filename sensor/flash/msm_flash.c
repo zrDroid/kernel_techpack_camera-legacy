@@ -109,15 +109,22 @@ static int32_t msm_torch_create_classdev(struct platform_device *pdev,
 			if (rc) {
 				pr_err("Failed to register %d led dev. rc = %d\n",
 						i, rc);
-				return rc;
+				goto unregister_leds;
 			}
 		} else {
 			pr_err("Invalid fctrl->torch_trigger[%d]\n", i);
-			return -EINVAL;
+			rc = -EINVAL;
+			goto unregister_leds;
 		}
 	}
 
 	return 0;
+
+unregister_leds:
+	while (i)
+		led_classdev_unregister(&msm_torch_led[--i]);
+	torch_trigger = NULL;
+	return rc;
 };
 
 static int32_t msm_flash_get_subdev_id(
@@ -1117,14 +1124,7 @@ static int32_t msm_flash_platform_probe(struct platform_device *pdev)
 	if (rc < 0) {
 		pr_err("%s:%d msm_flash_get_dt_data failed\n",
 			__func__, __LINE__);
-		/* DT parsing may have registered PMIC triggers before GPIO lookup. */
-		for (i = 0; i < MAX_LED_TRIGGERS; i++) {
-			led_trigger_unregister_simple(flash_ctrl->torch_trigger[i]);
-			led_trigger_unregister_simple(flash_ctrl->flash_trigger[i]);
-		}
-		led_trigger_unregister_simple(flash_ctrl->switch_trigger);
-		kfree(flash_ctrl);
-		return rc;
+		goto free_triggers;
 	}
 
 	flash_ctrl->flash_state = MSM_CAMERA_FLASH_RELEASE;
@@ -1135,9 +1135,9 @@ static int32_t msm_flash_platform_probe(struct platform_device *pdev)
 	flash_ctrl->flash_i2c_client.cci_client = kzalloc(
 		sizeof(struct msm_camera_cci_client), GFP_KERNEL);
 	if (!flash_ctrl->flash_i2c_client.cci_client) {
-		kfree(flash_ctrl);
 		pr_err("failed no memory\n");
-		return -ENOMEM;
+		rc = -ENOMEM;
+		goto free_gpio;
 	}
 
 	cci_client = flash_ctrl->flash_i2c_client.cci_client;
@@ -1153,10 +1153,19 @@ static int32_t msm_flash_platform_probe(struct platform_device *pdev)
 	snprintf(flash_ctrl->msm_sd.sd.name,
 		ARRAY_SIZE(flash_ctrl->msm_sd.sd.name),
 		"msm_camera_flash");
-	media_entity_pads_init(&flash_ctrl->msm_sd.sd.entity, 0, NULL);
+	rc = media_entity_pads_init(&flash_ctrl->msm_sd.sd.entity, 0, NULL);
+	if (rc < 0)
+		goto free_cci;
 	flash_ctrl->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_FLASH;
 	flash_ctrl->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x1;
-	legacy_m_msm_sd_register(&flash_ctrl->msm_sd);
+	if (flash_ctrl->flash_driver_type == FLASH_DRIVER_PMIC) {
+		rc = msm_torch_create_classdev(pdev, flash_ctrl);
+		if (rc < 0)
+			goto cleanup_entity;
+	}
+	rc = legacy_m_msm_sd_register(&flash_ctrl->msm_sd);
+	if (rc < 0)
+		goto unregister_torch;
 
 	CDBG("%s:%d flash sd name = %s", __func__, __LINE__,
 		flash_ctrl->msm_sd.sd.entity.name);
@@ -1167,10 +1176,32 @@ static int32_t msm_flash_platform_probe(struct platform_device *pdev)
 #endif
 	flash_ctrl->msm_sd.sd.devnode->fops = &msm_flash_v4l2_subdev_fops;
 
-	if (flash_ctrl->flash_driver_type == FLASH_DRIVER_PMIC)
-		rc = msm_torch_create_classdev(pdev, flash_ctrl);
-
 	CDBG("probe success\n");
+	return 0;
+
+unregister_torch:
+	if (flash_ctrl->flash_driver_type == FLASH_DRIVER_PMIC) {
+		for (i = flash_ctrl->torch_num_sources; i > 0; i--)
+			led_classdev_unregister(&msm_torch_led[i - 1]);
+		torch_trigger = NULL;
+	}
+cleanup_entity:
+	media_entity_cleanup(&flash_ctrl->msm_sd.sd.entity);
+free_cci:
+	kfree(cci_client);
+free_gpio:
+	if (flash_ctrl->power_info.gpio_conf) {
+		kfree(flash_ctrl->power_info.gpio_conf->gpio_num_info);
+		kfree(flash_ctrl->power_info.gpio_conf->cam_gpio_req_tbl);
+		kfree(flash_ctrl->power_info.gpio_conf);
+	}
+free_triggers:
+	for (i = 0; i < MAX_LED_TRIGGERS; i++) {
+		led_trigger_unregister_simple(flash_ctrl->torch_trigger[i]);
+		led_trigger_unregister_simple(flash_ctrl->flash_trigger[i]);
+	}
+	led_trigger_unregister_simple(flash_ctrl->switch_trigger);
+	kfree(flash_ctrl);
 	return rc;
 }
 
