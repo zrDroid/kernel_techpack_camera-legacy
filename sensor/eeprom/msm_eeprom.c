@@ -1769,14 +1769,20 @@ static int msm_eeprom_platform_probe(struct platform_device *pdev)
 	v4l2_subdev_init(&e_ctrl->msm_sd.sd,
 		e_ctrl->eeprom_v4l2_subdev_ops);
 	v4l2_set_subdevdata(&e_ctrl->msm_sd.sd, e_ctrl);
-	platform_set_drvdata(pdev, &e_ctrl->msm_sd.sd);
 	e_ctrl->msm_sd.sd.internal_ops = &msm_eeprom_internal_ops;
 	e_ctrl->msm_sd.sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	snprintf(e_ctrl->msm_sd.sd.name,
 		ARRAY_SIZE(e_ctrl->msm_sd.sd.name), "msm_eeprom");
-	media_entity_pads_init(&e_ctrl->msm_sd.sd.entity, 0, NULL);
+	rc = media_entity_pads_init(&e_ctrl->msm_sd.sd.entity, 0, NULL);
+	if (rc < 0)
+		goto registration_fail;
+
 	e_ctrl->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_EEPROM;
-	legacy_m_msm_sd_register(&e_ctrl->msm_sd);
+	rc = legacy_m_msm_sd_register(&e_ctrl->msm_sd);
+	if (rc < 0) {
+		media_entity_cleanup(&e_ctrl->msm_sd.sd.entity);
+		goto registration_fail;
+	}
 
 #ifdef CONFIG_COMPAT
 	legacy_m_msm_cam_copy_v4l2_subdev_fops(&msm_eeprom_v4l2_subdev_fops);
@@ -1785,9 +1791,18 @@ static int msm_eeprom_platform_probe(struct platform_device *pdev)
 	e_ctrl->msm_sd.sd.devnode->fops = &msm_eeprom_v4l2_subdev_fops;
 #endif
 
+	platform_set_drvdata(pdev, &e_ctrl->msm_sd.sd);
 	e_ctrl->is_supported = (e_ctrl->is_supported << 1) | 1;
 	CDBG("%s X\n", __func__);
 	return rc;
+
+registration_fail:
+	legacy_m_msm_camera_put_clk_info(pdev, &power_info->clk_info,
+		&power_info->clk_ptr, power_info->clk_info_size);
+	kfree(power_info->power_down_setting);
+	kfree(power_info->power_setting);
+	kfree(power_info->cam_vreg);
+	goto memdata_free;
 
 power_down:
 	legacy_m_msm_camera_power_down(power_info, e_ctrl->eeprom_device_type,
@@ -1852,6 +1867,8 @@ static struct platform_driver msm_eeprom_platform_driver = {
 		.name = "qcom,eeprom",
 		.owner = THIS_MODULE,
 		.of_match_table = msm_eeprom_dt_match,
+		/* Fixed on-board EEPROM; open subdev fds do not support unbind. */
+		.suppress_bind_attrs = true,
 	},
 	.probe = msm_eeprom_platform_probe,
 	.remove = msm_eeprom_platform_remove,
