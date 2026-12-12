@@ -3937,7 +3937,6 @@ static int cpp_probe(struct platform_device *pdev)
 	cpp_dev->msm_sd.sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
 	cpp_dev->msm_sd.sd.flags |= V4L2_SUBDEV_FL_HAS_EVENTS;
 	v4l2_set_subdevdata(&cpp_dev->msm_sd.sd, cpp_dev);
-	platform_set_drvdata(pdev, &cpp_dev->msm_sd.sd);
 	mutex_init(&cpp_dev->mutex);
 	spin_lock_init(&cpp_dev->tasklet_lock);
 	spin_lock_init(&legacy_m_cpp_timer.data.processed_frame_lock);
@@ -3990,21 +3989,21 @@ static int cpp_probe(struct platform_device *pdev)
 		cpp_dev->micro_iface_reset = NULL;
 		pr_err("%s: failed to get micro_iface_reset\n",
 				__func__);
-		goto get_reg_err;
+		goto mem_err;
 	}
 
 	rc = legacy_m_msm_camera_get_regulator_info(pdev, &cpp_dev->cpp_vdd,
 		&cpp_dev->num_reg);
 	if (rc < 0) {
 		pr_err("%s: failed to get the regulators\n", __func__);
-		goto get_reset_err;
+		goto mem_err;
 	}
 
 	legacy_m_msm_cpp_fetch_dt_params(cpp_dev);
 
 	rc = legacy_m_msm_cpp_read_payload_params_from_dt(cpp_dev);
 	if (rc)
-		goto cpp_probe_init_error;
+		goto mem_err;
 
 	if (cpp_dev->bus_master_flag)
 		rc = msm_cpp_init_bandwidth_mgr(cpp_dev);
@@ -4012,28 +4011,13 @@ static int cpp_probe(struct platform_device *pdev)
 		rc = legacy_m_msm_isp_init_bandwidth_mgr(NULL, ISP_CPP);
 	if (rc < 0) {
 		pr_err("%s: Bandwidth registration Failed!\n", __func__);
-		goto cpp_probe_init_error;
+		goto mem_err;
 	}
 
 	cpp_dev->state = CPP_STATE_BOOT;
 	rc = cpp_init_hardware(cpp_dev);
 	if (rc < 0)
-		goto cpp_probe_init_error;
-
-	media_entity_pads_init(&cpp_dev->msm_sd.sd.entity, 0, NULL);
-	cpp_dev->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_CPP;
-	cpp_dev->msm_sd.sd.entity.name = pdev->name;
-	cpp_dev->msm_sd.close_seq = MSM_SD_CLOSE_3RD_CATEGORY;
-	legacy_m_msm_sd_register(&cpp_dev->msm_sd);
-	legacy_m_msm_cam_copy_v4l2_subdev_fops(&legacy_m_msm_cpp_v4l2_subdev_fops);
-	legacy_m_msm_cpp_v4l2_subdev_fops.unlocked_ioctl = msm_cpp_subdev_fops_ioctl;
-#ifdef CONFIG_COMPAT
-	legacy_m_msm_cpp_v4l2_subdev_fops.compat_ioctl32 =
-		msm_cpp_subdev_fops_compat_ioctl;
-#endif
-
-	cpp_dev->msm_sd.sd.devnode->fops = &legacy_m_msm_cpp_v4l2_subdev_fops;
-	cpp_dev->msm_sd.sd.entity.revision = cpp_dev->msm_sd.sd.devnode->num;
+		goto release_bandwidth;
 
 	legacy_m_msm_camera_io_w(0x0, cpp_dev->base +
 					   MSM_CPP_MICRO_IRQGEN_MASK);
@@ -4042,7 +4026,6 @@ static int cpp_probe(struct platform_device *pdev)
 	legacy_m_msm_camera_io_w(0x80000000, cpp_dev->base + 0xF0);
 	cpp_release_hardware(cpp_dev);
 	cpp_dev->state = CPP_STATE_OFF;
-	msm_cpp_enable_debugfs(cpp_dev);
 
 	msm_queue_init(&cpp_dev->eventData_q, "eventdata");
 	msm_queue_init(&cpp_dev->processing_q, "frame");
@@ -4050,13 +4033,17 @@ static int cpp_probe(struct platform_device *pdev)
 	tasklet_init(&cpp_dev->cpp_tasklet, legacy_m_msm_cpp_do_tasklet,
 		(unsigned long)cpp_dev);
 	cpp_dev->timer_wq = create_workqueue("msm_cpp_workqueue");
+	if (!cpp_dev->timer_wq) {
+		rc = -ENOMEM;
+		goto release_bandwidth;
+	}
 	cpp_dev->work = kmalloc(sizeof(struct msm_cpp_work_t),
 		GFP_KERNEL);
 
 	if (!cpp_dev->work) {
 		pr_err("no enough memory\n");
 		rc = -ENOMEM;
-		goto cpp_probe_init_error;
+		goto destroy_timer_wq;
 	}
 
 	INIT_WORK((struct work_struct *)cpp_dev->work, msm_cpp_do_timeout_work);
@@ -4071,19 +4058,42 @@ static int cpp_probe(struct platform_device *pdev)
 		cpp_timer_callback, 0);
 	cpp_dev->fw_name_bin = NULL;
 	cpp_dev->max_timeout_trial_cnt = MSM_CPP_MAX_TIMEOUT_TRIAL;
-	if (rc == 0)
-		CPP_DBG("SUCCESS.");
-	else
-		CPP_DBG("FAILED.");
-	return rc;
-cpp_probe_init_error:
+	rc = media_entity_pads_init(&cpp_dev->msm_sd.sd.entity, 0, NULL);
+	if (rc < 0)
+		goto free_work;
+	cpp_dev->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_CPP;
+	cpp_dev->msm_sd.sd.entity.name = pdev->name;
+	cpp_dev->msm_sd.close_seq = MSM_SD_CLOSE_3RD_CATEGORY;
+	rc = legacy_m_msm_sd_register(&cpp_dev->msm_sd);
+	if (rc < 0)
+		goto cleanup_entity;
+	legacy_m_msm_cam_copy_v4l2_subdev_fops(&legacy_m_msm_cpp_v4l2_subdev_fops);
+	legacy_m_msm_cpp_v4l2_subdev_fops.unlocked_ioctl = msm_cpp_subdev_fops_ioctl;
+#ifdef CONFIG_COMPAT
+	legacy_m_msm_cpp_v4l2_subdev_fops.compat_ioctl32 =
+		msm_cpp_subdev_fops_compat_ioctl;
+#endif
+
+	cpp_dev->msm_sd.sd.devnode->fops = &legacy_m_msm_cpp_v4l2_subdev_fops;
+	cpp_dev->msm_sd.sd.entity.revision = cpp_dev->msm_sd.sd.devnode->num;
+
+	platform_set_drvdata(pdev, &cpp_dev->msm_sd.sd);
+	msm_cpp_enable_debugfs(cpp_dev);
+	CPP_DBG("SUCCESS.");
+	return 0;
+
+cleanup_entity:
 	media_entity_cleanup(&cpp_dev->msm_sd.sd.entity);
-	legacy_m_msm_sd_unregister(&cpp_dev->msm_sd);
-get_reset_err:
-	reset_control_put(cpp_dev->micro_iface_reset);
-get_reg_err:
-	legacy_m_msm_camera_put_clk_info(pdev, &cpp_dev->clk_info, &cpp_dev->cpp_clk,
-		cpp_dev->num_clks);
+free_work:
+	legacy_m_cpp_timer.data.cpp_dev = NULL;
+	kfree(cpp_dev->work);
+destroy_timer_wq:
+	destroy_workqueue(cpp_dev->timer_wq);
+release_bandwidth:
+	if (cpp_dev->bus_master_flag)
+		legacy_m_msm_cpp_deinit_bandwidth_mgr(cpp_dev);
+	else
+		legacy_m_msm_isp_deinit_bandwidth_mgr(ISP_CPP);
 mem_err:
 	legacy_m_msm_camera_put_reg_base(pdev, cpp_dev->cpp_hw_base, "cpp_hw", true);
 cpp_hw_base_failed:
@@ -4094,6 +4104,8 @@ cpp_base_failed:
 	legacy_m_msm_camera_put_reg_base(pdev, cpp_dev->camss_cpp_base,
 		"camss_cpp", true);
 
+	/* Clocks, reset and regulators are device-managed. */
+	mutex_destroy(&cpp_dev->mutex);
 	kfree(cpp_dev);
 	return rc;
 }
