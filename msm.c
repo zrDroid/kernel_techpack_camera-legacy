@@ -423,8 +423,20 @@ EXPORT_SYMBOL(legacy_m_msm_sd_register);
 
 int legacy_m_msm_sd_unregister(struct msm_sd_subdev *msm_subdev)
 {
+	struct msm_sd_subdev *sd;
+
 	if (WARN_ON(!msm_subdev))
 		return -EINVAL;
+
+	/* Drain close/notify walks before the caller can free the subdevice. */
+	mutex_lock(&ordered_sd_mtx);
+	list_for_each_entry(sd, &ordered_sd_list, list) {
+		if (sd == msm_subdev) {
+			list_del_init(&sd->list);
+			break;
+		}
+	}
+	mutex_unlock(&ordered_sd_mtx);
 
 	v4l2_device_unregister_subdev(&msm_subdev->sd);
 	return 0;
