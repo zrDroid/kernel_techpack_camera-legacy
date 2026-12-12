@@ -1197,32 +1197,36 @@ static int msm_camera_disable_i2c_mux(struct msm_camera_i2c_conf *i2c_conf)
 	return 0;
 }
 
-int legacy_m_msm_camera_pinctrl_init(
-	struct msm_pinctrl_info *sensor_pctrl, struct device *dev) {
+int legacy_m_msm_camera_pinctrl_init(struct msm_pinctrl_info *sensor_pctrl,
+	struct device *dev)
+{
+	struct msm_pinctrl_info pctrl = { };
+	int rc;
 
-	sensor_pctrl->pinctrl = devm_pinctrl_get(dev);
-	if (IS_ERR_OR_NULL(sensor_pctrl->pinctrl)) {
-		pr_err("%s:%d Getting pinctrl handle failed\n",
-			__func__, __LINE__);
-		return -EINVAL;
+	pctrl.pinctrl = devm_pinctrl_get(dev);
+	if (IS_ERR_OR_NULL(pctrl.pinctrl))
+		return PTR_ERR(pctrl.pinctrl) ?: -ENODEV;
+
+	pctrl.gpio_state_active = pinctrl_lookup_state(pctrl.pinctrl,
+		CAM_SENSOR_PINCTRL_STATE_DEFAULT);
+	if (IS_ERR_OR_NULL(pctrl.gpio_state_active)) {
+		rc = PTR_ERR(pctrl.gpio_state_active) ?: -ENODEV;
+		goto put_pinctrl;
 	}
-	sensor_pctrl->gpio_state_active =
-		pinctrl_lookup_state(sensor_pctrl->pinctrl,
-				CAM_SENSOR_PINCTRL_STATE_DEFAULT);
-	if (IS_ERR_OR_NULL(sensor_pctrl->gpio_state_active)) {
-		pr_err("%s:%d Failed to get the active state pinctrl handle\n",
-			__func__, __LINE__);
-		return -EINVAL;
+
+	pctrl.gpio_state_suspend = pinctrl_lookup_state(pctrl.pinctrl,
+		CAM_SENSOR_PINCTRL_STATE_SLEEP);
+	if (IS_ERR_OR_NULL(pctrl.gpio_state_suspend)) {
+		rc = PTR_ERR(pctrl.gpio_state_suspend) ?: -ENODEV;
+		goto put_pinctrl;
 	}
-	sensor_pctrl->gpio_state_suspend
-		= pinctrl_lookup_state(sensor_pctrl->pinctrl,
-				CAM_SENSOR_PINCTRL_STATE_SLEEP);
-	if (IS_ERR_OR_NULL(sensor_pctrl->gpio_state_suspend)) {
-		pr_err("%s:%d Failed to get the suspend state pinctrl handle\n",
-				__func__, __LINE__);
-		return -EINVAL;
-	}
+
+	*sensor_pctrl = pctrl;
 	return 0;
+
+put_pinctrl:
+	devm_pinctrl_put(pctrl.pinctrl);
+	return rc;
 }
 
 int legacy_m_msm_cam_sensor_handle_reg_gpio(int seq_val,
@@ -1368,12 +1372,13 @@ int legacy_m_msm_camera_power_up(struct msm_camera_power_ctrl_t *ctrl,
 	if (ctrl->gpio_conf->cam_gpiomux_conf_tbl != NULL)
 		pr_err("%s:%d mux install\n", __func__, __LINE__);
 
-	ret = legacy_m_msm_camera_pinctrl_init(&(ctrl->pinctrl_info), ctrl->dev);
-	if (ret < 0) {
-		pr_err("%s:%d Initialization of pinctrl failed\n",
-				__func__, __LINE__);
-		ctrl->cam_pinctrl_status = 0;
-	} else {
+	ctrl->cam_pinctrl_status = 0;
+	if (of_find_property(ctrl->dev->of_node, "pinctrl-names", NULL) ||
+	    of_find_property(ctrl->dev->of_node, "pinctrl-0", NULL)) {
+		ret = legacy_m_msm_camera_pinctrl_init(&ctrl->pinctrl_info,
+			ctrl->dev);
+		if (ret < 0)
+			return ret;
 		ctrl->cam_pinctrl_status = 1;
 	}
 	rc = legacy_m_msm_camera_request_gpio_table(
@@ -1548,6 +1553,7 @@ power_up_failed:
 			pr_err("%s:%d cannot set pin to suspend state\n",
 				__func__, __LINE__);
 		devm_pinctrl_put(ctrl->pinctrl_info.pinctrl);
+		memset(&ctrl->pinctrl_info, 0, sizeof(ctrl->pinctrl_info));
 	}
 	ctrl->cam_pinctrl_status = 0;
 	legacy_m_msm_camera_request_gpio_table(
@@ -1678,6 +1684,7 @@ int legacy_m_msm_camera_power_down(struct msm_camera_power_ctrl_t *ctrl,
 			pr_err("%s:%d cannot set pin to suspend state",
 				__func__, __LINE__);
 		devm_pinctrl_put(ctrl->pinctrl_info.pinctrl);
+		memset(&ctrl->pinctrl_info, 0, sizeof(ctrl->pinctrl_info));
 	}
 	ctrl->cam_pinctrl_status = 0;
 	legacy_m_msm_camera_request_gpio_table(
